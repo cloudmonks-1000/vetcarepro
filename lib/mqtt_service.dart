@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'package:get/get.dart';
 import 'package:flutter/material.dart';
 import 'package:mqtt_client/mqtt_client.dart';
@@ -21,6 +22,31 @@ class MqttService extends GetxController {
   static const String pubTopic = 'health/esp32/data';
   static const String subTopic = 'health/esp32/cmd';
 
+  // ---------------------------------------------------------------------------
+  // DUMMY DATA (sensor ki jagah)
+  // ---------------------------------------------------------------------------
+  // Flow:
+  //   dummy generator --publish--> broker (health/esp32/data)
+  //   app --subscribe--> broker (health/esp32/data) --> UI update
+  // Isliye agar koi aur client (MQTT Explorer, mobile app, etc.) isi topic par
+  // publish karega toh app mein bhi wahi data dikhega.
+  static const bool enableDummyData = true; // false karke band kar sakte ho
+  static const Duration dummyInterval = Duration(seconds: 3);
+  // Bahar se message aane par itni der dummy publish rukega, taaki bahar wala
+  // data screen par dikhta rahe (turant overwrite na ho).
+  static const Duration externalPauseDuration = Duration(seconds: 15);
+
+  Timer? _dummyTimer;
+  final Random _rng = Random();
+  String? _lastDummyPayload; // apna publish pehchanne ke liye
+  DateTime _pauseDummyUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  double _dTempF = 101.5;
+  int _dBpm = 90;
+  int _dSpo2 = 98;
+  int _dSteps = 0;
+  int _dBatt = 100;
+
   bool get isConnected => _isConnected.value;
   Map<String, dynamic> get latestData => latestDataStream;
   List<Map<String, dynamic>> get messageHistory => _messageHistory;
@@ -33,6 +59,7 @@ class MqttService extends GetxController {
 
   @override
   void onClose() {
+    _stopDummyData();
     disconnect();
     super.onClose();
   }
@@ -73,6 +100,7 @@ class MqttService extends GetxController {
         _isConnected.value = true;
         _subscribeToTopic();
         _listenToMessages();
+        _startDummyData(); // ✅ dummy sensor start
         Get.snackbar(
           'MQTT Connected',
           'Connected to broker successfully',
@@ -100,6 +128,7 @@ class MqttService extends GetxController {
   void _onDisconnected() {
     print('💔 MQTT Disconnected from broker');
     _isConnected.value = false;
+    _stopDummyData();
 
     Timer(const Duration(seconds: 5), () {
       if (!_isConnected.value) {
@@ -130,12 +159,68 @@ class MqttService extends GetxController {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Dummy data generator
+  // ---------------------------------------------------------------------------
+  void _startDummyData() {
+    if (!enableDummyData) return;
+    _dummyTimer?.cancel();
+    print('🧪 Dummy data publisher started (every ${dummyInterval.inSeconds}s)');
+    _publishDummyOnce(); // pehla data turant
+    _dummyTimer = Timer.periodic(dummyInterval, (_) => _publishDummyOnce());
+  }
+
+  void _stopDummyData() {
+    _dummyTimer?.cancel();
+    _dummyTimer = null;
+  }
+
+  void _publishDummyOnce() {
+    if (_client == null || !_isConnected.value) return;
+
+    // Bahar se data aaya hai toh kuch der dummy publish mat karo
+    if (DateTime.now().isBefore(_pauseDummyUntil)) {
+      print('⏸️ Dummy paused (external data active)');
+      return;
+    }
+
+    // Random-walk: values smoothly change hoti hain
+    _dTempF = (_dTempF + (_rng.nextDouble() - 0.5) * 0.4).clamp(99.5, 103.5);
+    _dBpm = (_dBpm + _rng.nextInt(7) - 3).clamp(70, 130);
+    _dSpo2 = (_dSpo2 + _rng.nextInt(3) - 1).clamp(94, 100);
+    _dSteps += _rng.nextInt(16);
+    _dBatt = _dBatt <= 5 ? 100 : (_rng.nextInt(4) == 0 ? _dBatt - 1 : _dBatt);
+
+    final payload = jsonEncode({
+      'TempF': double.parse(_dTempF.toStringAsFixed(1)),
+      'BPM': _dBpm,
+      'SpO2': _dSpo2,
+      'Steps': _dSteps,
+      'Batt': _dBatt,
+      'Pitch': _rng.nextInt(61) - 30,
+      'Roll': _rng.nextInt(61) - 30,
+    });
+
+    _lastDummyPayload = payload;
+    final builder = MqttClientPayloadBuilder()..addString(payload);
+    _client!.publishMessage(pubTopic, MqttQos.atLeastOnce, builder.payload!);
+    print('🧪 Dummy published to $pubTopic: $payload');
+  }
+
   void _listenToMessages() {
     print('👂 Setting up MQTT message listener...');
     _client!.updates?.listen((List<MqttReceivedMessage<MqttMessage?>>? c) {
       final recMess = c![0].payload as MqttPublishMessage;
       final pt =
           MqttPublishPayload.bytesToStringAsString(recMess.payload.message);
+
+      // Ye message humara apna dummy hai ya kisi aur ne publish kiya?
+      final bool isExternal = pt != _lastDummyPayload;
+      if (isExternal) {
+        _pauseDummyUntil = DateTime.now().add(externalPauseDuration);
+        print('📥 External publish detected - dummy paused for '
+            '${externalPauseDuration.inSeconds}s');
+      }
 
       final timestamp = DateTime.now();
       final formattedTime =
@@ -168,7 +253,13 @@ class MqttService extends GetxController {
           print('🧭 Pitch/Roll: $pitch / $roll');
         }
 
-        latestDataStream.value = data;
+        // Merge: agar bahar se sirf ek field (jaise {"BPM":120}) aaye toh
+        // baaki values gayab na ho, sirf wahi field update ho.
+        if (data is Map<String, dynamic>) {
+          latestDataStream.addAll(data);
+        } else {
+          latestDataStream.value = data;
+        }
 
         _messageHistory.insert(0, {
           'data': data,
@@ -198,6 +289,7 @@ class MqttService extends GetxController {
   }
 
   void disconnect() {
+    _stopDummyData();
     if (_client != null) {
       _client!.disconnect();
       _client = null;
