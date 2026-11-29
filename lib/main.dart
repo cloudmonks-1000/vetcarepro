@@ -7,6 +7,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 import 'dart:convert';
+import 'chatbot_screen.dart';
 import 'logs.dart';
 
 class VetColors {
@@ -235,6 +236,14 @@ class _MyHomePageState extends State<MyHomePage> {
           )
         ],
       ),
+      floatingActionButton: FloatingActionButton(
+        backgroundColor: VetColors.secondaryTeal,
+        tooltip: 'Chatbot',
+        onPressed: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const ChatbotScreen()),
+        ),
+        child: const Icon(Icons.smart_toy, color: Colors.white),
+      ),
       body: GetBuilder<BleController>(
         builder: (BleController controller) {
           // Find connected device
@@ -320,7 +329,7 @@ class _MyHomePageState extends State<MyHomePage> {
 
     return Obx(() => SingleChildScrollView(
           child: Padding(
-            padding: const EdgeInsets.all(20.0),
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 90),
             child: Column(
               children: [
                 // Welcome Header
@@ -673,7 +682,7 @@ class _MyHomePageState extends State<MyHomePage> {
 
         return SingleChildScrollView(
           child: Padding(
-            padding: const EdgeInsets.all(20.0),
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 90),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
